@@ -95,8 +95,17 @@ class Venue:
                              headers={"Authorization": f"Bearer {self.key}"}, retries=0)
 
 
-def symbol_for(slug: str, side: str) -> str:
-    return slug.upper().replace("-", "_") + f"_{side}.POLYMARKET"
+def symbol_for(slug: str, side: str, token: str = "") -> str:
+    # Venue naming rule: symbols cap at 64 chars; a long slug is truncated
+    # and disambiguated with the first 8 hex of sha256("<NAME>:<token>").
+    import hashlib
+    suffix = f"_{side}.POLYMARKET"
+    name = re.sub(r"[^A-Z0-9]+", "_", slug.upper()).strip("_")
+    room = 64 - len(suffix)
+    if len(name) > room:
+        digest = hashlib.sha256(f"{name}:{token}".encode()).hexdigest()[:8].upper()
+        name = f"{name[:room - 9].rstrip('_')}_{digest}"
+    return name + suffix
 
 
 def parse_json_list(raw: Any) -> list[Any]:
@@ -126,7 +135,7 @@ class Candidate:
         return self.volume24 * max(0.0, 1.0 - self.spread * 10.0)
 
 
-def fetch_gamma_markets(pages: int = 3) -> list[dict[str, Any]]:
+def fetch_gamma_markets(pages: int = 10) -> list[dict[str, Any]]:
     markets: list[dict[str, Any]] = []
     for page in range(pages):
         qs = urlencode({"active": "true", "closed": "false", "order": "volume24hr",
@@ -160,7 +169,7 @@ def candidates_from_markets(markets: list[dict[str, Any]], now: float) -> list[C
         side, price, token = ("YES", yes_price, str(tokens[0])) if yes_price >= 0.5 \
             else ("NO", 1.0 - yes_price, str(tokens[1]))
         if MIN_PRICE <= price <= MAX_PRICE:
-            out.append(Candidate(symbol_for(slug, side), token, price, volume, ends_at))
+            out.append(Candidate(symbol_for(slug, side, token), token, price, volume, ends_at))
     return out
 
 
@@ -324,8 +333,9 @@ def run_cycle(commit8: str, live: bool, state_path: Path, base_url: str, api_key
         except (TypeError, ValueError, KeyError):
             continue
         for side, idx in (("YES", 0), ("NO", 1)):
-            held_lookup[symbol_for(slug, side)] = Candidate(
-                symbol_for(slug, side), str(tokens[idx]), float(prices[idx]), volume, ends_at)
+            sym = symbol_for(slug, side, str(tokens[idx]))
+            held_lookup[sym] = Candidate(
+                sym, str(tokens[idx]), float(prices[idx]), volume, ends_at)
     held_priced = attach_book_prices([held_lookup[s] for s in positions if s in held_lookup]) \
         if positions else []
     held_mid = {c.symbol: c for c in held_priced}
