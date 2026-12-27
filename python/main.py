@@ -230,22 +230,20 @@ def fetch_orders(venue: Venue) -> list[dict[str, Any]]:
     return orders
 
 
-def verified_symbols(venue: Venue) -> set[str]:
+def verified_symbols(venue: Venue, wanted: list[str]) -> set[str]:
+    # Per-symbol lookup: the full instrument list is a large response that
+    # some egress proxies truncate mid-body.
+    from urllib.parse import quote
     symbols: set[str] = set()
-    cursor: str | None = None
-    for _ in range(30):
-        path = "/v1/instruments?asset_class=prediction&resolution_status=open&limit=200"
-        if cursor:
-            path += f"&cursor={cursor}"
-        doc = venue.get(path)
-        if not isinstance(doc, dict):
-            break
-        for item in doc.get("items") or []:
-            if isinstance(item, dict) and item.get("tradable") and not item.get("close_only"):
-                symbols.add(str(item.get("symbol")))
-        cursor = doc.get("next_cursor")
-        if not cursor:
-            break
+    for symbol in wanted:
+        try:
+            doc = venue.get(f"/v1/instruments/{quote(symbol, safe='')}")
+        except RuntimeError:
+            continue
+        item = doc.get("instrument") or doc if isinstance(doc, dict) else {}
+        if isinstance(item, dict) and item.get("tradable") and not item.get("close_only") \
+                and item.get("asset_class") == "prediction":
+            symbols.add(symbol)
     return symbols
 
 
@@ -367,7 +365,7 @@ def run_cycle(commit8: str, live: bool, state_path: Path, base_url: str, api_key
     verified: set[str] | None = None
     if live:
         try:
-            verified = verified_symbols(venue)
+            verified = verified_symbols(venue, [c.symbol for c in cands])
         except RuntimeError as exc:
             log_event({"event": "cycle_aborted", "reason": f"instruments_failed: {exc}"[:200]})
             return 0
